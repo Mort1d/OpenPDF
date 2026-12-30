@@ -1,0 +1,39 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.code }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { code: fix, os: ubuntu-latest }
+          - { code: fix, os: windows-latest }
+          - { code: main, os: ubuntu-latest }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+      - if: matrix.code == 'main'
+        run: git checkout 73f926b5ac8961b9c2c558134b200c05565b3642 -- openpdf-core/src/main
+      - name: Build and test all modules
+        shell: bash
+        run: |
+          set -o pipefail
+          ./mvnw -B -ntp install checkstyle:check -Dmaven.test.failure.ignore=${{ matrix.code == 'main' }} 2>&1 | tee build.log
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          grep -E "Tests run:.*[0-9]$|Tests run:.*Skipped: [0-9]+$|FAILURE!|Checkstyle violations|BUILD|Reactor Summary|SUCCESS \[|FAILURE \[" build.log | tail -60
