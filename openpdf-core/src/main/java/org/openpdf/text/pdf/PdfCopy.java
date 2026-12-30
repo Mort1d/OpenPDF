@@ -96,6 +96,11 @@ public class PdfCopy extends PdfWriter {
      * True when a page number was copied more than once.
      */
     private boolean structureSourcePageRepeated;
+    /**
+     * The /OCProperties of the output with the layers of all the documents that pages were copied from,
+     * null when none of them has layers.
+     */
+    private PdfDictionary mergedOcProperties;
 
     /**
      * Constructor
@@ -348,6 +353,9 @@ public class PdfCopy extends PdfWriter {
      */
     public void addPage(PdfImportedPage iPage) throws IOException, BadPdfFormatException {
         int pageNum = setFromIPage(iPage);
+        if (!structureSources.contains(indirects)) {
+            addOcPropertiesOfReader();
+        }
         trackStructureSource(pageNum);
 
         PdfDictionary thePage = reader.getPageN(pageNum);
@@ -476,26 +484,56 @@ public class PdfCopy extends PdfWriter {
     }
 
     /**
-     * Copies the /OCProperties dictionary ("layers", optional content groups) from the catalog of the
-     * reader that pages were copied from last, so optional content keeps its initial visibility after
-     * a copy. Without it, a copied document loses /OCProperties and initially hidden layers become
-     * visible. The dictionary is copied with the same object translation used for the pages, so the
-     * group references in the page /Resources /Properties entries and in /OCProperties stay the same
-     * objects in the output.
+     * Adds the /OCProperties dictionary ("layers", optional content groups) to the catalog of the output,
+     * so optional content keeps its initial visibility after a copy. Without it, initially hidden layers
+     * become visible. The dictionary has the layers of all the documents that pages were copied from.
      *
      * @param catalog the catalog dictionary of the output document
      * @throws IOException           on error reading the source document
      * @throws BadPdfFormatException on error with the Pdf format
      */
     protected void copyOcProperties(PdfDictionary catalog) throws IOException, BadPdfFormatException {
-        if (reader == null) {
+        if (mergedOcProperties != null) {
+            catalog.put(PdfName.OCPROPERTIES, mergedOcProperties);
+        }
+    }
+
+    /**
+     * Adds the /OCProperties of the current reader to the ones of the output. This is done with the first
+     * page of a document, because its reader can be freed before the output is closed. The dictionary is
+     * copied with the same object translation used for the pages, so the group references in the page
+     * /Resources /Properties entries and in /OCProperties stay the same objects in the output.
+     */
+    private void addOcPropertiesOfReader() throws IOException, BadPdfFormatException {
+        PdfDictionary source = reader.getCatalog().getAsDict(PdfName.OCPROPERTIES);
+        if (source == null) {
             return;
         }
-        PdfObject ocProperties = reader.getCatalog().get(PdfName.OCPROPERTIES);
-        if (ocProperties == null) {
-            return;
+        if (mergedOcProperties == null) {
+            mergedOcProperties = new PdfDictionary();
+            mergedOcProperties.put(PdfName.D, new PdfDictionary());
         }
-        catalog.put(PdfName.OCPROPERTIES, copyObject(ocProperties));
+        mergeOcProperties(mergedOcProperties, source);
+    }
+
+    /**
+     * Copies the entries of an /OCProperties dictionary, or of its default configuration /D, to a target
+     * that can have the entries of other documents. The arrays, such as /OCGs, /OFF and /Order, are joined.
+     * Of any other entry the first one is kept.
+     */
+    private void mergeOcProperties(PdfDictionary target, PdfDictionary source)
+            throws IOException, BadPdfFormatException {
+        for (PdfName key : source.getKeys()) {
+            PdfObject value = source.getDirectObject(key);
+            PdfObject merged = target.get(key);
+            if (merged == null) {
+                target.put(key, copyObject(value));
+            } else if (merged instanceof PdfDictionary config && value instanceof PdfDictionary added) {
+                mergeOcProperties(config, added);
+            } else if (merged instanceof PdfArray array && value instanceof PdfArray added) {
+                copyArray(added).getElements().forEach(array::add);
+            }
+        }
     }
 
     /**
