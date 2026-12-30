@@ -96,6 +96,10 @@ public class PdfCopy extends PdfWriter {
      * True when a page number was copied more than once.
      */
     private boolean structureSourcePageRepeated;
+    /**
+     * The layers of the documents that pages were copied from.
+     */
+    private final MergedLayers mergedLayers = new MergedLayers();
 
     /**
      * Constructor
@@ -348,6 +352,9 @@ public class PdfCopy extends PdfWriter {
      */
     public void addPage(PdfImportedPage iPage) throws IOException, BadPdfFormatException {
         int pageNum = setFromIPage(iPage);
+        if (!structureSources.contains(indirects)) {
+            addLayersOfReader();
+        }
         trackStructureSource(pageNum);
 
         PdfDictionary thePage = reader.getPageN(pageNum);
@@ -476,26 +483,49 @@ public class PdfCopy extends PdfWriter {
     }
 
     /**
-     * Copies the /OCProperties dictionary ("layers", optional content groups) from the catalog of the
-     * reader that pages were copied from last, so optional content keeps its initial visibility after
-     * a copy. Without it, a copied document loses /OCProperties and initially hidden layers become
-     * visible. The dictionary is copied with the same object translation used for the pages, so the
-     * group references in the page /Resources /Properties entries and in /OCProperties stay the same
-     * objects in the output.
+     * Adds the /OCProperties dictionary ("layers", optional content groups) to the catalog of the output,
+     * so optional content keeps its initial visibility after a copy. Without it, initially hidden layers
+     * become visible. The dictionary has the layers of all the documents that pages were copied from.
      *
      * @param catalog the catalog dictionary of the output document
      * @throws IOException           on error reading the source document
      * @throws BadPdfFormatException on error with the Pdf format
      */
     protected void copyOcProperties(PdfDictionary catalog) throws IOException, BadPdfFormatException {
-        if (reader == null) {
-            return;
+        PdfDictionary ocProperties = mergedLayers.toOcProperties();
+        if (ocProperties != null) {
+            catalog.put(PdfName.OCPROPERTIES, ocProperties);
         }
-        PdfObject ocProperties = reader.getCatalog().get(PdfName.OCPROPERTIES);
-        if (ocProperties == null) {
-            return;
+    }
+
+    /**
+     * Copies the /OCProperties of the current reader. This is done with the first page of a document,
+     * because its reader can be freed before the output is closed. The dictionary is copied with the same
+     * object translation used for the pages, so the group references in the page /Resources /Properties
+     * entries and in /OCProperties stay the same objects in the output.
+     */
+    private void addLayersOfReader() throws IOException, BadPdfFormatException {
+        PdfDictionary ocProperties = reader.getCatalog().getAsDict(PdfName.OCPROPERTIES);
+        if (ocProperties != null) {
+            mergedLayers.add(copyWithDirectEntries(ocProperties));
         }
-        catalog.put(PdfName.OCPROPERTIES, copyObject(ocProperties));
+    }
+
+    /**
+     * Copies /OCProperties or its default configuration /D with the arrays in it as direct objects, so that
+     * they can be merged with the ones of other documents.
+     */
+    private PdfDictionary copyWithDirectEntries(PdfDictionary source) throws IOException, BadPdfFormatException {
+        PdfDictionary copy = new PdfDictionary();
+        for (PdfName key : source.getKeys()) {
+            PdfObject value = source.getDirectObject(key);
+            if (value instanceof PdfDictionary config && PdfName.D.equals(key)) {
+                copy.put(key, copyWithDirectEntries(config));
+            } else {
+                copy.put(key, copyObject(value instanceof PdfArray ? value : source.get(key)));
+            }
+        }
+        return copy;
     }
 
     /**

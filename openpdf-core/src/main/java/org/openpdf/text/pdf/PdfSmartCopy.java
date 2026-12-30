@@ -58,6 +58,7 @@ import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
 
 
@@ -73,6 +74,12 @@ public class PdfSmartCopy extends PdfCopy {
      * the cache with the streams and references.
      */
     private Map<ByteStore, PdfIndirectReference> streamMap = null;
+
+    /**
+     * A number for every document, by its object translation. Equal streams with layers are only reused within
+     * a document, because the layers of another document can have another visibility.
+     */
+    private final Map<Map<RefKey, IndirectReferences>, Integer> documentNumbers = new IdentityHashMap<>();
 
     /**
      * Creates a PdfSmartCopy instance.
@@ -104,7 +111,8 @@ public class PdfSmartCopy extends PdfCopy {
         }
         if (srcObj.isStream()) {
             try {
-                streamKey = new ByteStore((PRStream) srcObj);
+                int documentNumber = documentNumbers.computeIfAbsent(indirects, key -> documentNumbers.size());
+                streamKey = new ByteStore((PRStream) srcObj, documentNumber);
                 validStream = true;
                 PdfIndirectReference streamRef = streamMap.get(streamKey);
                 if (streamRef != null) {
@@ -148,6 +156,7 @@ public class PdfSmartCopy extends PdfCopy {
     static class ByteStore {
 
         private final int MAX_LEVELS = 100;
+        private final int documentNumber;
         private byte[] b;
         private int hash;
         /**
@@ -157,7 +166,8 @@ public class PdfSmartCopy extends PdfCopy {
         private Map<Integer, Integer> serialized = new HashMap<>();
 
         // a SHA-256 content fingerprint finds equal streams; MD5 is not available on a JVM in FIPS mode
-        ByteStore(PRStream str) throws IOException {
+        ByteStore(PRStream str, int documentNumber) throws IOException {
+            this.documentNumber = documentNumber;
             MessageDigest digest;
             try {
                 digest = MessageDigest.getInstance("SHA-256");
@@ -215,6 +225,9 @@ public class PdfSmartCopy extends PdfCopy {
             bb.append("$D");
             if (level <= 0) {
                 throw new IOException("Max level reached");
+            }
+            if (PdfName.OCG.equals(dic.get(PdfName.TYPE))) {
+                bb.append("$O").append(String.valueOf(documentNumber));
             }
             Object[] keys = dic.getKeys().toArray();
             Arrays.sort(keys);
